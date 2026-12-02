@@ -4,16 +4,17 @@ import { resolve } from "node:path";
 const MAX_BYTES = 1024 * 1024;
 function endpoint(value) {
   const url = new URL(value);
+  const path = url.pathname.replace(/\/+$/, "");
   if (
     url.protocol !== "http:" ||
     !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
     url.username ||
     url.password ||
-    url.pathname !== "/mcp" ||
+    !/^\/mcp(?:\/[^/]+)?$/.test(path) ||
     url.search ||
     url.hash
   )
-    throw new Error("TUNNELDE_MCP_URL must be an HTTP loopback /mcp endpoint");
+    throw new Error("TUNNELDE_MCP_URL must be an HTTP loopback /mcp or /mcp/<slug> endpoint");
   return url;
 }
 async function boundedJSON(response) {

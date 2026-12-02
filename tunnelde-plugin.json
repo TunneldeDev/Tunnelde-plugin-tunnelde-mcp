@@ -1,7 +1,7 @@
 {
   "id": "tunnelde-mcp",
   "name": "Tunnelde MCP",
-  "version": "1.21.1",
+  "version": "1.22.0",
   "apiVersion": 1,
   "runtime": "node",
   "main": "index.mjs",
@@ -11,7 +11,7 @@
     "node": ">=22",
     "tunnelde": ">=0.22.0"
   },
-  "description": "Scoped local MCP access to SSH sessions, files and background tasks, with four approval modes and revocable client tokens.",
+  "description": "Scoped local MCP access to SSH sessions, files and background tasks, with multi-host scopes, per-client endpoint slugs and four approval modes.",
   "commands": [
     {
       "id": "start",

@@ -1,6 +1,6 @@
 {
   "name": "@tunnelde/plugin-tunnelde-mcp",
-  "version": "1.21.1",
+  "version": "1.22.0",
   "private": true,
   "type": "module",
   "license": "GPL-3.0-only",
