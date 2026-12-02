@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { request } from "node:http";
 import { fileURLToPath } from "node:url";
@@ -22,6 +24,7 @@ async function fixture(t, options = {}) {
     {
       id: "a",
       name: "Client A",
+      slug: "alpha",
       mode: "ask",
       scope: structuredClone(scope),
       tokenHash: tokenHash(token),
@@ -29,6 +32,7 @@ async function fixture(t, options = {}) {
     {
       id: "b",
       name: "Client B",
+      slug: "beta",
       mode: "full",
       scope: structuredClone(scope),
       tokenHash: tokenHash(otherToken),
@@ -184,6 +188,32 @@ test("client tokens cannot use another client's initialized session", async (t) 
       .status,
     404,
   );
+});
+test("per-client slugs select the endpoint, accept a trailing slash and reject mismatches", async (t) => {
+  const f = await fixture(t);
+  const headers = (bearer) => ({
+    accept: "application/json, text/event-stream",
+    "content-type": "application/json",
+    authorization: `Bearer ${bearer}`,
+  });
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "Test", version: "1" },
+    },
+  });
+  const post = (target, bearer) =>
+    fetch(target, { method: "POST", headers: headers(bearer), body });
+  assert.equal((await post(`${f.url}/alpha`, f.token)).status, 200);
+  assert.equal((await post(`${f.url}/alpha/`, f.token)).status, 200);
+  assert.equal((await post(f.url, f.token)).status, 200);
+  assert.equal((await post(`${f.url}/beta`, f.token)).status, 404);
+  assert.equal((await post(`${f.url}/missing`, f.token)).status, 404);
+  assert.equal((await post(`${f.url}/alpha/extra`, f.token)).status, 404);
 });
 test("JSON, batch, content type, Accept and argument validation reject malformed input", async (t) => {
   const f = await fixture(t),
@@ -554,7 +584,11 @@ test("stdio bridge subprocess initializes and calls a real Streamable HTTP serve
     process.execPath,
     [fileURLToPath(new URL("../bridge.mjs", import.meta.url))],
     {
-      env: { ...process.env, TUNNELDE_MCP_URL: f.url, TUNNELDE_MCP_TOKEN: f.token },
+      env: {
+        ...process.env,
+        TUNNELDE_MCP_URL: `${f.url}/alpha`,
+        TUNNELDE_MCP_TOKEN: f.token,
+      },
       stdio: ["pipe", "pipe", "pipe"],
     },
   );
@@ -640,7 +674,7 @@ test("reviewer accepts only strict independent JSON verdicts and refuses redirec
     false,
   );
 });
-function fakeHost() {
+function fakeHost({ multi = true } = {}) {
   const store = new Map(),
     secrets = new Map(),
     calls = [];
@@ -659,6 +693,9 @@ function fakeHost() {
             "secrets.get",
             "secrets.set",
           ].map((name) => ({ name })),
+          ...(multi
+            ? { view: { fields: ["text", "password", "textarea", "select", "multiselect"] } }
+            : {}),
         };
       if (method === "storage.get") return structuredClone(store.get(params.key) ?? null);
       if (method === "storage.set") {
@@ -674,9 +711,18 @@ function fakeHost() {
         secrets.delete(params.key);
         return null;
       }
-      if (method === "sessions.list") return [{ id: "ssh-a", hostId: "host-a", title: "A" }];
+      if (method === "sessions.list")
+        return [
+          { id: "ssh-a", hostId: "host-a", title: "A" },
+          { id: "ssh-b", hostId: "host-b", title: "B" },
+        ];
       if (method === "hosts.snapshot")
-        return { hosts: [{ id: "host-a", name: "A", host: "example", username: "user" }] };
+        return {
+          hosts: [
+            { id: "host-a", name: "Alpha", host: "a.example", username: "user" },
+            { id: "host-b", name: "Beta", host: "b.example", username: "user" },
+          ],
+        };
       if (method === "ui.confirm") return true;
       return null;
     },
@@ -728,7 +774,7 @@ test("scope configuration rejects relative roots and full access requires host c
   );
   await assert.rejects(
     controller.run("client.create", { name: "bad", mode: "ask", remoteRoot: "/home/user" }),
-    /Choose a session/,
+    /Choose an allowed session/,
   );
   await controller.run("client.create", { name: "full", mode: "full", sessionId: "ssh-a" });
   assert.ok(
@@ -736,6 +782,235 @@ test("scope configuration rejects relative roots and full access requires host c
       ([method, params]) =>
         method === "ui.confirm" && params.message.includes("arbitrary commands"),
     ),
+  );
+});
+function freePort() {
+  return new Promise((resolvePort, reject) => {
+    const probe = createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolvePort(port));
+    });
+  });
+}
+test("multiselect scope keeps every selected host and session across edits", async () => {
+  const host = fakeHost();
+  const controller = createController(host);
+  await controller.initialize();
+  const work = resolve("work");
+  const data = resolve("data");
+  await controller.run("client.create", {
+    name: "Multi",
+    mode: "ask",
+    slug: "multi",
+    hosts: JSON.stringify(["host-a", "host-b"]),
+    sessions: JSON.stringify(["ssh-a", "ssh-b"]),
+    localRoots: `${work}\n${data}`,
+  });
+  let client = host.store.get("mcp.state.v1").clients[0];
+  assert.deepEqual([...client.scope.hostIds].sort(), ["host-a", "host-b"]);
+  assert.deepEqual([...client.scope.sessionIds].sort(), ["ssh-a", "ssh-b"]);
+  assert.deepEqual(client.scope.localRoots, [work, data]);
+  assert.equal(client.slug, "multi");
+  const view = await controller.render("main");
+  const form = view.blocks.find(
+    (block) => block.type === "form" && block.id === `client-${client.id}`,
+  );
+  const values = Object.fromEntries(form.fields.map((field) => [field.id, field.value]));
+  assert.deepEqual(JSON.parse(values.hosts).sort(), ["host-a", "host-b"]);
+  // Saving the untouched form must not collapse the stored scope.
+  await controller.run("client.update", values);
+  client = host.store.get("mcp.state.v1").clients[0];
+  assert.deepEqual([...client.scope.hostIds].sort(), ["host-a", "host-b"]);
+  assert.deepEqual([...client.scope.sessionIds].sort(), ["ssh-a", "ssh-b"]);
+  await controller.run("client.update", {
+    ...values,
+    hosts: JSON.stringify(["host-a"]),
+    sessions: JSON.stringify(["ssh-a"]),
+  });
+  client = host.store.get("mcp.state.v1").clients[0];
+  assert.deepEqual(client.scope.hostIds, ["host-a"]);
+  assert.deepEqual(client.scope.sessionIds, ["ssh-a"]);
+});
+test("client slug drives the endpoint URL, the configuration snippet and uniqueness", async () => {
+  const host = fakeHost();
+  const controller = createController(host);
+  await controller.initialize();
+  const created = await controller.run("client.create", { name: "Remote MCP", mode: "ask" });
+  const client = host.store.get("mcp.state.v1").clients[0];
+  assert.equal(client.slug, "remote-mcp");
+  assert.match(created.text, /http:\/\/127\.0\.0\.1:47691\/mcp\/remote-mcp/);
+  assert.match(created.text, /"remote-mcp": \{/);
+  await assert.rejects(
+    controller.run("client.create", { name: "bad", mode: "ask", slug: "Bad Slug" }),
+    /slug/,
+  );
+  await assert.rejects(
+    controller.run("client.create", { name: "dup", mode: "ask", slug: "remote-mcp" }),
+    /already used/,
+  );
+  await controller.run("client.create", { name: "Second", mode: "ask", slug: "second" });
+  assert.equal(host.store.get("mcp.state.v1").clients[1].slug, "second");
+  const view = await controller.render("main");
+  assert.ok(
+    view.blocks.some(
+      (block) => block.type === "text" && block.text.includes("/mcp/second"),
+    ),
+  );
+});
+test("revoking a client requires confirmation and keeps it when cancelled", async () => {
+  const host = fakeHost();
+  const call = host.call.bind(host);
+  let asked = false;
+  host.call = async (method, params) => {
+    if (method === "ui.confirm" && String(params.message).includes("Revoke")) {
+      asked = true;
+      return false;
+    }
+    return call(method, params);
+  };
+  const controller = createController(host);
+  await controller.initialize();
+  await controller.run("client.create", { name: "Keep", mode: "ask" });
+  const id = host.store.get("mcp.state.v1").clients[0].id;
+  const result = await controller.run("client.revoke", { clientId: id });
+  assert.equal(asked, true);
+  assert.match(result.text, /Cancelled/);
+  assert.equal(host.store.get("mcp.state.v1").clients.length, 1);
+});
+test("changing the port while listening is rejected instead of ignored", async () => {
+  const host = fakeHost();
+  const controller = createController(host);
+  await controller.initialize();
+  await controller.run("client.create", { name: "Port", mode: "readOnly" });
+  const port = await freePort();
+  const started = await controller.run("start", { port: String(port) });
+  assert.match(started.text, new RegExp(String(port)));
+  await assert.rejects(controller.run("start", { port: String(port + 1) }), /Stop the listener/);
+  await controller.run("stop");
+});
+test("an API key can be rotated without re-entering the reviewer endpoint", async () => {
+  const host = fakeHost();
+  const controller = createController(host);
+  await controller.initialize();
+  await controller.run("reviewer.save", {
+    baseURL: "https://reviewer.example/v1",
+    model: "judge",
+    apiKey: "first",
+  });
+  await controller.run("reviewer.save", { apiKey: "second" });
+  assert.equal(host.secrets.get("mcp.reviewer.apiKey"), "second");
+  assert.equal(host.store.get("mcp.state.v1").reviewer.model, "judge");
+  const other = createController(fakeHost());
+  await other.initialize();
+  await assert.rejects(other.run("reviewer.save", { apiKey: "x" }), /base URL and model/);
+});
+test("v1 settings gain deterministic slugs and are persisted as v2", async () => {
+  const host = fakeHost();
+  const emptyScope = { sessionIds: [], hostIds: [], localRoots: [], remoteRoots: [] };
+  host.store.set("mcp.state.v1", {
+    version: 1,
+    port: 47691,
+    clients: [
+      {
+        id: "one",
+        name: "Remote MCP",
+        mode: "ask",
+        scope: emptyScope,
+        tokenHash: "a".repeat(64),
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        id: "two",
+        name: "Remote MCP",
+        mode: "ask",
+        scope: emptyScope,
+        tokenHash: "b".repeat(64),
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ],
+    reviewer: { baseURL: "", model: "" },
+  });
+  const controller = createController(host);
+  await controller.initialize();
+  const state = host.store.get("mcp.state.v1");
+  assert.equal(state.version, 2);
+  assert.deepEqual(
+    state.clients.map((client) => client.slug),
+    ["remote-mcp", "remote-mcp-2"],
+  );
+});
+test("remote folders are saved and removed per allowed session", async () => {
+  const host = fakeHost();
+  const controller = createController(host);
+  await controller.initialize();
+  await controller.run("client.create", {
+    name: "Remote",
+    mode: "ask",
+    sessions: JSON.stringify(["ssh-a", "ssh-b"]),
+  });
+  const id = host.store.get("mcp.state.v1").clients[0].id;
+  await controller.run("client.update", {
+    clientId: id,
+    remoteSession: "ssh-a",
+    remotePath: "/srv/a",
+    remoteAction: "set",
+  });
+  assert.deepEqual(host.store.get("mcp.state.v1").clients[0].scope.remoteRoots, [
+    { sessionId: "ssh-a", path: "/srv/a" },
+  ]);
+  await controller.run("client.update", {
+    clientId: id,
+    remoteSession: "ssh-a",
+    remoteAction: "remove",
+  });
+  assert.deepEqual(host.store.get("mcp.state.v1").clients[0].scope.remoteRoots, []);
+  await assert.rejects(
+    controller.run("client.update", {
+      clientId: id,
+      remoteSession: "ssh-a",
+      remotePath: "relative",
+      remoteAction: "set",
+    }),
+    /absolute POSIX/,
+  );
+});
+test("renaming a client keeps its runtime owner and token", async () => {
+  const host = fakeHost();
+  const controller = createController(host);
+  await controller.initialize();
+  await controller.run("client.create", { name: "Before", mode: "ask" });
+  const id = host.store.get("mcp.state.v1").clients[0].id;
+  const revokes = host.calls.filter(([method]) => method === "tools.revokeClient").length;
+  const before = host.store.get("mcp.state.v1").clients[0].tokenHash;
+  await controller.run("client.update", { clientId: id, name: "After" });
+  const client = host.store.get("mcp.state.v1").clients[0];
+  assert.equal(client.name, "After");
+  assert.equal(client.tokenHash, before);
+  assert.equal(
+    host.calls.filter(([method]) => method === "tools.revokeClient").length,
+    revokes,
+  );
+});
+test("hosts without multiselect support fall back to per-host switches", async () => {
+  const host = fakeHost({ multi: false });
+  const controller = createController(host);
+  await controller.initialize();
+  await controller.run("client.create", { name: "Fallback", mode: "ask" });
+  const id = host.store.get("mcp.state.v1").clients[0].id;
+  const view = await controller.render("main");
+  const forms = view.blocks.filter((block) => block.type === "form");
+  assert.ok(forms.some((form) => form.id === `client-${id}-hosts-0`));
+  assert.ok(
+    forms.every((form) => form.fields.every((field) => field.type !== "multiselect")),
+  );
+  await controller.run("client.update", { clientId: id, "host:host-b": "host-b" });
+  assert.deepEqual(host.store.get("mcp.state.v1").clients[0].scope.hostIds, ["host-b"]);
+  await controller.run("client.update", { clientId: id, "host:host-a": "host-a" });
+  assert.deepEqual(
+    [...host.store.get("mcp.state.v1").clients[0].scope.hostIds].sort(),
+    ["host-a", "host-b"],
   );
 });
 test("invalid persisted settings fail closed until explicit confirmed reset", async () => {
@@ -752,7 +1027,7 @@ test("invalid persisted settings fail closed until explicit confirmed reset", as
     ),
   );
   await controller.run("reset");
-  assert.equal(host.store.get("mcp.state.v1").version, 1);
+  assert.equal(host.store.get("mcp.state.v1").version, 2);
   assert.equal(host.store.get("mcp.state.v1").clients.length, 0);
 });
 test("installed plugin entry point supports real bidirectional host RPC and never autostarts HTTP", async (t) => {
@@ -807,11 +1082,13 @@ test("listener setup only offers actionable controls and validates decimal ports
   const controller = createController(fakeHost());
   await controller.initialize();
   const render = () => controller.render("main", "zh-CN");
-  const listener = view => view.blocks.find(block => block.id === "listener");
+  const listener = (view) => view.blocks.find((block) => block.id === "listener");
   assert.equal(listener(await render()), undefined);
   await controller.run("client.create", { name: "Test", mode: "ask", sessionId: "ssh-a" });
-  assert.deepEqual(listener(await render()).actions.map(a => a.command), ["start"]);
-  for (const port of ["1e4", "0x1234", "1023", "65536"]) {
+  assert.deepEqual(
+    listener(await render()).actions.map((action) => action.command),
+    ["start"],
+  );
+  for (const port of ["1e4", "0x1234", "1023", "65536"])
     await assert.rejects(controller.run("start", { port, _locale: "zh-CN" }), /十进制端口/);
-  }
 });
