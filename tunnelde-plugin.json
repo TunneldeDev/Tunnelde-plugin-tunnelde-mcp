@@ -26,6 +26,10 @@
       "title": "Create MCP client"
     },
     {
+      "id": "client.select",
+      "title": "Select MCP client to edit"
+    },
+    {
       "id": "client.update",
       "title": "Update MCP client scope"
     },

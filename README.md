@@ -12,7 +12,7 @@ Requires Node.js 22 or newer and a Tunnelde build exposing `tools.invoke`, `tool
 4. Explicitly start the listener. The default endpoint is `http://127.0.0.1:47691/mcp`; change the port before starting if needed. Keep Tunnelde running.
 5. Configure your MCP client using either direct HTTP or the stdio bridge below. After changing a client's host/session access, reconnect the MCP client. Reopening Tunnelde requires explicitly starting the listener again.
 
-The configuration form renders a multi-select list of saved hosts and a multi-select list of active SSH sessions. Local folders are entered one absolute path per line. Each allowed session can have its own remote folder. A successful connection to an approved saved host adds that new session to the client's scope; remote file access still needs an explicitly configured folder for that session. Refresh the plugin view to update session and host choices. Distinct clients can have different scopes, slugs and modes.
+Clients appear in a table with their endpoint, approval mode and scope counts. Choose a client in the selector below the table and click **Load selected client** to edit its access. The view updates the host and session choices every 15 seconds while open, and reloads immediately after a successful management action. A manual refresh control remains available; older Tunnelde builds that do not support automatic view refresh can still be refreshed manually. Local folders are entered one absolute path per line. Each allowed session can have its own remote folder. A successful connection to an approved saved host adds that new session to the client's scope; remote file access still needs an explicitly configured folder for that session. Distinct clients can have different scopes, slugs and modes.
 
 On a Tunnelde host that does not advertise `view.fields` with `multiselect` (see `api.describe`), the view falls back to one Allowed/Denied switch per host and per session. The stored scope is the same; the switches are chunked to respect the host's form limits.
 
@@ -146,7 +146,7 @@ Tests start real loopback HTTP sockets and a real stdio bridge subprocess. They 
 
 ## 中文说明
 
-此插件为本地 MCP 客户端提供受限的 SSH、文件与后台任务访问。安装后不会自动监听：请在 **MCP 访问** 页面创建客户端，选择审批模式、允许的主机和会话（多选）、本地目录（每行一个绝对路径）以及每个会话的远程目录，保存仅显示一次的密钥，再手动开启监听。默认采用“更改前询问”；“只读”模式禁止任何命令和写入。“独立 AI 审核”只使用您单独配置的审核模型，不接受请求客户端自报的批准；未明确批准时转回应用内确认。
+此插件为本地 MCP 客户端提供受限的 SSH、文件与后台任务访问。安装后不会自动监听：请在 **MCP 访问** 页面创建客户端，选择审批模式、允许的主机和会话（多选）、本地目录（每行一个绝对路径）以及每个会话的远程目录，保存仅显示一次的密钥，再手动开启监听。客户端会以表格显示；在表格下选择客户端并点击“载入所选客户端”后即可编辑。页面打开时每 15 秒自动更新主机、会话和监听状态，管理操作成功后立即刷新。旧版 Tunnelde 若不支持自动视图刷新，仍可使用手动刷新控件。默认采用“更改前询问”；“只读”模式禁止任何命令和写入。“独立 AI 审核”只使用您单独配置的审核模型，不接受请求客户端自报的批准；未明确批准时转回应用内确认。
 
 每个客户端有独立的 slug，端点地址为 `http://127.0.0.1:<端口>/mcp/<slug>`，slug 同时作为生成配置片段里的 `mcpServers` 名称；`/mcp` 仍可作为通用地址使用。修改 slug 后需要同步更新 MCP 客户端配置。slug 不是凭据，仍然需要 Bearer 密钥。若 Tunnelde 版本不支持 `multiselect` 字段，页面会回退为逐主机/逐会话的“允许/禁止”开关，存储的范围保持一致。
 

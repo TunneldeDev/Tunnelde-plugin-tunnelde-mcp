@@ -833,6 +833,35 @@ test("multiselect scope keeps every selected host and session across edits", asy
   assert.deepEqual(client.scope.hostIds, ["host-a"]);
   assert.deepEqual(client.scope.sessionIds, ["ssh-a"]);
 });
+test("management view lists clients in a table and edits the selected client", async () => {
+  const host = fakeHost();
+  const controller = createController(host);
+  await controller.initialize();
+  await controller.run("client.create", { name: "First", mode: "ask", sessionId: "ssh-a" });
+  await controller.run("client.create", { name: "Second", mode: "readOnly", hostId: "host-a" });
+  const initial = await controller.render("main");
+  const table = initial.blocks.find((block) => block.type === "table");
+  assert.deepEqual(table.columns, ["Name", "Endpoint", "Approval", "Hosts", "Sessions", "Local folders", "Remote folders"]);
+  assert.equal(table.rows.length, 2);
+  assert.equal(initial.refreshIntervalMs, 15_000);
+  const selection = initial.blocks.find((block) => block.id === "client-selection");
+  assert.equal(selection.actions[0].refreshOnSuccess, true);
+  const clientId = selection.fields[0].options.find((option) => option.label === "First").value;
+  await controller.run("client.select", { clientId });
+  const selected = await controller.render("main");
+  const editor = selected.blocks.find((block) => block.type === "form" && block.id === `client-${clientId}`);
+  assert.ok(editor);
+  assert.equal(editor.fields.find((field) => field.id === "name").value, "First");
+  assert.ok(editor.actions.every((action) => action.refreshOnSuccess));
+});
+test("selection rejects deleted or unknown clients with an actionable message", async () => {
+  const controller = createController(fakeHost());
+  await controller.initialize();
+  await assert.rejects(controller.run("client.select", { clientId: "missing" }), /no longer available/);
+  const view = await controller.render("main", "zh-CN");
+  assert.equal(view.refreshIntervalMs, 15_000);
+  assert.ok(view.blocks.some((block) => block.text?.includes("还没有客户端")));
+});
 test("client slug drives the endpoint URL, the configuration snippet and uniqueness", async () => {
   const host = fakeHost();
   const controller = createController(host);
@@ -853,11 +882,8 @@ test("client slug drives the endpoint URL, the configuration snippet and uniquen
   await controller.run("client.create", { name: "Second", mode: "ask", slug: "second" });
   assert.equal(host.store.get("mcp.state.v1").clients[1].slug, "second");
   const view = await controller.render("main");
-  assert.ok(
-    view.blocks.some(
-      (block) => block.type === "text" && block.text.includes("/mcp/second"),
-    ),
-  );
+  const table = view.blocks.find((block) => block.type === "table");
+  assert.ok(table.rows.some((row) => row[1].includes("/mcp/second")));
 });
 test("revoking a client requires confirmation and keeps it when cancelled", async () => {
   const host = fakeHost();
