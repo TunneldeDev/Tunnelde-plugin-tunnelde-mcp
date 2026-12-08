@@ -167,6 +167,7 @@ export function createController(host) {
   let server = null;
   let loadError = null;
   let supportsMulti = false;
+  let selectedClientId = null;
   let queue = Promise.resolve();
   const serial = (action) => {
     const result = queue.then(action);
@@ -356,6 +357,7 @@ export function createController(host) {
           return done("Cancelled.", "已取消。");
         await stop();
         await persist(blank());
+        selectedClientId = null;
         await host.call("secrets.delete", { key: REVIEW_KEY });
         loadError = null;
         return done(
@@ -437,6 +439,13 @@ export function createController(host) {
           "监听已停止，活动调用、所属任务及传输已取消。",
         );
       }
+      if (command === "client.select") {
+        const id = text(input.clientId, 128);
+        if (!state.clients.some((client) => client.id === id))
+          throw new Error(zh ? "这个客户端已不存在，请从表格重新选择。" : "That client is no longer available. Select one from the table again.");
+        selectedClientId = id;
+        return done("Client loaded for editing.", "已载入客户端配置，可以编辑。现在保存更改会立即更新表格。");
+      }
       if (command === "client.create" || command === "client.update") {
         const creating = command === "client.create";
         const id = creating ? randomUUID() : text(input.clientId, 128);
@@ -444,7 +453,7 @@ export function createController(host) {
           ? null
           : state.clients.find((client) => client.id === id);
         if (!creating && !existing)
-          throw new Error("Client no longer exists. Refresh the plugin view.");
+          throw new Error(zh ? "这个客户端已不存在，请从表格重新选择。" : "This client no longer exists. Select it from the table again.");
         const name = Object.hasOwn(input, "name") || creating ? text(input.name, 80) : existing.name;
         if (!name) throw new Error("A client name is required.");
         if (
@@ -534,6 +543,7 @@ export function createController(host) {
             createdAt: new Date().toISOString(),
           };
           await persist({ ...state, clients: [...state.clients, client] });
+          selectedClientId = id;
           await publish();
           const url = clientUrl(slug);
           const snippet = JSON.stringify(
@@ -546,8 +556,8 @@ export function createController(host) {
             2,
           );
           return done(
-            `Client created: ${name}\nSlug: ${slug}\nEndpoint: ${url}\nToken (shown once): ${token}\n\nMCP client configuration:\n${snippet}\n\nRefresh this view to manage the client.`,
-            `客户端已创建：${name}\nSlug：${slug}\n地址：${url}\n密钥（仅显示一次）：${token}\n\nMCP 客户端配置：\n${snippet}\n\n请刷新此页面以管理客户端。`,
+            `Client created: ${name}\nSlug: ${slug}\nEndpoint: ${url}\nToken (shown once): ${token}\n\nCopy the token and this configuration into your MCP client now; the token cannot be shown again.\n\n${snippet}\n\nThe client is selected below for editing.`,
+            `客户端已创建：${name}\nSlug：${slug}\n地址：${url}\n密钥（仅显示一次）：${token}\n\n请立即将密钥和以下配置复制到 MCP 客户端；密钥之后不会再次显示。\n\n${snippet}\n\n该客户端已在下方选中，可继续编辑。`,
           );
         }
         const accessChanged = !sameAccess(existing.scope, scope);
@@ -570,21 +580,21 @@ export function createController(host) {
         if (accessChanged && server) server.resumeClient(id);
         if (accessChanged)
           return done(
-            "Client access updated. Existing MCP sessions were closed and its running tasks were cancelled; reconnect the MCP client. Refresh this view to update the summary.",
-            "客户端访问范围已更新，原有 MCP 会话已关闭、正在运行的任务已取消；请重新连接 MCP 客户端。刷新此页面可更新摘要。",
+            "Access updated. Existing MCP sessions were closed and active tasks were cancelled. Reconnect the MCP client to use the new scope.",
+            "访问范围已更新。原有 MCP 会话已关闭，活动任务已取消。请重新连接 MCP 客户端以应用新范围。",
           );
         if (scopeChanged)
           return done(
-            "Remote folder updated. New calls use it; the token and sessions are unchanged. Refresh this view to update the summary.",
-            "远程目录已更新。新调用会使用新目录；密钥和会话保持不变。刷新此页面可更新摘要。",
+            "Remote folder updated. New calls use it; the token and MCP sessions are unchanged.",
+            "远程目录已更新，新调用会使用该目录；密钥和 MCP 会话保持不变。",
           );
         return done(
           slug !== existing.slug
-            ? "Client updated. Use the new endpoint URL in the MCP client; the token is unchanged. Refresh this view to update the summary."
-            : "Client updated. The token is unchanged. Refresh this view to update the summary.",
+            ? "Client updated. Use the new endpoint URL in the MCP client; the token is unchanged."
+            : "Client updated. The token is unchanged.",
           slug !== existing.slug
-            ? "客户端已更新。请在 MCP 客户端中使用新的端点地址；密钥保持不变。刷新此页面可更新摘要。"
-            : "客户端已更新，密钥保持不变。刷新此页面可更新摘要。",
+            ? "客户端已更新。请在 MCP 客户端中使用新的端点地址；密钥保持不变。"
+            : "客户端已更新，密钥保持不变。",
         );
       }
       if (command === "client.revoke") {
@@ -611,10 +621,11 @@ export function createController(host) {
           state = previous;
           throw error;
         }
+        if (selectedClientId === id) selectedClientId = state.clients[0]?.id ?? null;
         await publish();
         return done(
-          "Client revoked. Its token and MCP sessions are invalid; active work was cancelled. Refresh this view to remove the card.",
-          "客户端已撤销，其密钥和 MCP 会话均已失效，活动工作已取消。刷新此页面可移除卡片。",
+          "Client revoked. Its token and MCP sessions are invalid, and active work was cancelled.",
+          "客户端已撤销，其密钥和 MCP 会话均已失效，活动工作已取消。",
         );
       }
       if (command === "reviewer.save") {
@@ -681,7 +692,12 @@ export function createController(host) {
       ...(options ? { options } : {}),
       ...(placeholder ? { placeholder } : {}),
     });
-    const action = (command, title) => ({ id: command, command, label: title });
+    const action = (command, title, refreshOnSuccess = false) => ({
+      id: command,
+      command,
+      label: title,
+      ...(refreshOnSuccess ? { refreshOnSuccess: true } : {}),
+    });
     const form = (id, fields, actions) => ({ type: "form", id, fields, actions });
     const modeOptions = [
       { value: "ask", label: label("Ask for approval", "更改前询问") },
@@ -704,8 +720,8 @@ export function createController(host) {
       {
         type: "text",
         text: label(
-          "Local automation for approved SSH sessions, files and background tasks. Start the listener explicitly; restricted mode or stopping the plugin terminates it. Each client has its own endpoint slug and bearer token. The listener never starts automatically after Tunnelde restarts.",
-          "为授权的 SSH 会话、文件和后台任务提供本地自动化。需手动开启监听；受限模式或停止插件会终止监听。每个客户端有独立的端点 slug 和密钥。Tunnelde 重启后不会自动开启监听。",
+          "Local automation for approved SSH sessions, files and background tasks. Start the listener explicitly; restricted mode or stopping the plugin terminates it. Each client has its own endpoint slug and bearer token. The listener never starts automatically after Tunnelde restarts. The client list updates every 15 seconds while this view is open.",
+          "为授权的 SSH 会话、文件和后台任务提供本地自动化。需手动开启监听；受限模式或停止插件会终止监听。每个客户端有独立端点 slug 和密钥。Tunnelde 重启后不会自动开启监听。此页面打开时，客户端列表每 15 秒自动更新。",
         ),
       },
       {
@@ -722,21 +738,21 @@ export function createController(host) {
         blocks: [
           ...blocks,
           { type: "text", text: loadError },
-          form("reset", [], [action("reset", label("Reset invalid settings", "重置无效设置"))]),
+          form("reset", [], [action("reset", label("Reset invalid settings", "重置无效设置"), true)]),
         ],
       };
     if (server?.url)
       blocks.push(
         form("listener", [], [
-          action("stop", label("Stop and cancel active work", "停止并取消活动工作")),
+          action("stop", label("Stop and cancel active work", "停止并取消活动工作"), true),
         ]),
       );
     else if (!state.clients.length)
       blocks.push({
         type: "text",
         text: label(
-          "Create a scoped client below, then refresh this view to start the listener.",
-          "先在下方创建受限客户端，再刷新此页面以开启监听。",
+          "No clients yet. Create a scoped client below. The listener remains stopped until you start it.",
+          "还没有客户端。请先在下方创建受限客户端；监听器会保持停止，直到你手动启动。",
         ),
       });
     else
@@ -753,7 +769,7 @@ export function createController(host) {
               "47691",
             ),
           ],
-          [action("start", label("Start listener", "开启监听"))],
+          [action("start", label("Start listener", "开启监听"), true)],
         ),
       );
     const [sessionList, snapshot] = await Promise.all([
@@ -842,116 +858,166 @@ export function createController(host) {
       });
     blocks.push(
       form("new-client", scopeFields(null), [
-        action("client.create", label("Create scoped token", "创建受限密钥")),
+        action("client.create", label("Create client and token", "创建客户端和密钥"), true),
       ]),
     );
-    for (const client of state.clients) {
-      const allowed = sessions.filter((item) => client.scope.sessionIds.includes(item.id));
-      const remoteSession = allowed[0]?.id ?? "";
-      const remotePath =
-        client.scope.remoteRoots.find((root) => root.sessionId === remoteSession)?.path ?? "";
+    const selectedClient =
+      state.clients.find((client) => client.id === selectedClientId) ?? state.clients[0] ?? null;
+    if (state.clients.length) {
+      blocks.push(
+        { type: "heading", text: label("Clients", "客户端") },
+        {
+          type: "table",
+          columns: [
+            label("Name", "名称"),
+            label("Endpoint", "端点"),
+            label("Approval", "审批模式"),
+            label("Hosts", "主机数"),
+            label("Sessions", "会话数"),
+            label("Local folders", "本地目录数"),
+            label("Remote folders", "远程目录数"),
+          ],
+          rows: state.clients.map((client) => [
+            client.name,
+            clientUrl(client.slug),
+            modeLabel(client.mode),
+            String(client.scope.hostIds.length),
+            String(client.scope.sessionIds.length),
+            String(client.scope.localRoots.length),
+            String(client.scope.remoteRoots.length),
+          ]),
+        },
+        form(
+          "client-selection",
+          [
+            field(
+              "clientId",
+              label("Client to edit", "要编辑的客户端"),
+              selectedClient?.id ?? "",
+              "select",
+              state.clients.map((client) => ({ value: client.id, label: client.name })),
+            ),
+          ],
+          [action("client.select", label("Load selected client", "载入所选客户端"), true)],
+        ),
+      );
+      if (selectedClient) {
+        const allowed = sessions.filter((item) => selectedClient.scope.sessionIds.includes(item.id));
+        const remoteSession = allowed[0]?.id ?? "";
+        const remotePath =
+          selectedClient.scope.remoteRoots.find((root) => root.sessionId === remoteSession)?.path ?? "";
+        const clientFields = [
+          field("clientId", label("Client", "客户端"), selectedClient.id, "select", [
+            { value: selectedClient.id, label: selectedClient.name },
+          ]),
+          ...scopeFields(selectedClient),
+        ];
+        if (allowed.length)
+          clientFields.push(
+            field(
+              "remoteSession",
+              label("Remote folder session", "远程目录所属会话"),
+              remoteSession,
+              "select",
+              allowed.map((item) => ({ value: item.id, label: sessionLabel(item) })),
+            ),
+            field(
+              "remotePath",
+              label("Remote folder (absolute POSIX path)", "远程目录（绝对 POSIX 路径）"),
+              remotePath,
+              "text",
+              undefined,
+              "/srv/app",
+            ),
+            field(
+              "remoteAction",
+              label("Remote folder change", "远程目录操作"),
+              "",
+              "select",
+              [
+                { value: "", label: label("No change", "不修改") },
+                { value: "set", label: label("Save for selected session", "保存到所选会话") },
+                { value: "remove", label: label("Remove from selected session", "从所选会话移除") },
+              ],
+            ),
+          );
+        blocks.push(
+          { type: "heading", text: label(`Edit ${selectedClient.name}`, `编辑 ${selectedClient.name}`) },
+          {
+            type: "text",
+            text: label(
+              "Changes to host or session access close existing MCP sessions. Reconnect the MCP client after saving.",
+              "修改主机或会话访问范围会关闭现有 MCP 会话。保存后请重新连接 MCP 客户端。",
+            ),
+          },
+          form(`client-${selectedClient.id}`, clientFields, [
+            action("client.update", label("Save client changes", "保存客户端更改"), true),
+            action("client.revoke", label("Revoke client…", "撤销客户端…"), true),
+          ]),
+        );
+        if (!supportsMulti) {
+          const chunk = (items, size) =>
+            Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
+              items.slice(index * size, index * size + size),
+            );
+          for (const [index, group] of chunk(hosts, 19).entries())
+            blocks.push(
+              form(
+                `client-${selectedClient.id}-hosts-${index}`,
+                [
+                  field("clientId", label("Client", "客户端"), selectedClient.id, "select", [
+                    { value: selectedClient.id, label: selectedClient.name },
+                  ]),
+                  ...group.map((item) =>
+                    field(
+                      `host:${item.id}`,
+                      hostLabel(item),
+                      selectedClient.scope.hostIds.includes(item.id) ? item.id : "",
+                      "select",
+                      [
+                        { value: "", label: label("Denied", "禁止") },
+                        { value: item.id, label: label("Allowed", "允许") },
+                      ],
+                    ),
+                  ),
+                ],
+                [action("client.update", label("Save host access", "保存主机访问"), true)],
+              ),
+            );
+          for (const [index, group] of chunk(sessions, 19).entries())
+            blocks.push(
+              form(
+                `client-${selectedClient.id}-sessions-${index}`,
+                [
+                  field("clientId", label("Client", "客户端"), selectedClient.id, "select", [
+                    { value: selectedClient.id, label: selectedClient.name },
+                  ]),
+                  ...group.map((item) =>
+                    field(
+                      `session:${item.id}`,
+                      sessionLabel(item),
+                      selectedClient.scope.sessionIds.includes(item.id) ? item.id : "",
+                      "select",
+                      [
+                        { value: "", label: label("Denied", "禁止") },
+                        { value: item.id, label: label("Allowed", "允许") },
+                      ],
+                    ),
+                  ),
+                ],
+                [action("client.update", label("Save session access", "保存会话访问"), true)],
+              ),
+            );
+        }
+      }
+    } else if (server?.url) {
       blocks.push({
         type: "text",
-        text: `${client.name} · ${client.slug} — ${clientUrl(client.slug)} — ${modeLabel(client.mode)}`,
+        text: label(
+          "No clients are configured. The listener is active, but no client is authorized to connect.",
+          "当前没有已配置客户端。监听器仍在运行，但没有客户端获准连接。",
+        ),
       });
-      const clientFields = [
-        field("clientId", label("Client", "客户端"), client.id, "select", [
-          { value: client.id, label: client.name },
-        ]),
-        ...scopeFields(client),
-      ];
-      if (allowed.length)
-        clientFields.push(
-          field(
-            "remoteSession",
-            label("Remote folder session", "远程目录所属会话"),
-            remoteSession,
-            "select",
-            allowed.map((item) => ({ value: item.id, label: sessionLabel(item) })),
-          ),
-          field(
-            "remotePath",
-            label("Remote folder (absolute POSIX path)", "远程目录（绝对 POSIX 路径）"),
-            remotePath,
-            "text",
-            undefined,
-            "/srv/app",
-          ),
-          field(
-            "remoteAction",
-            label("Remote folder change", "远程目录操作"),
-            "",
-            "select",
-            [
-              { value: "", label: label("No change", "不修改") },
-              { value: "set", label: label("Save for selected session", "保存到所选会话") },
-              {
-                value: "remove",
-                label: label("Remove from selected session", "从所选会话移除"),
-              },
-            ],
-          ),
-        );
-      blocks.push(
-        form(`client-${client.id}`, clientFields, [
-          action("client.update", label("Save changes", "保存更改")),
-          action("client.revoke", label("Revoke…", "撤销…")),
-        ]),
-      );
-      if (!supportsMulti) {
-        const chunk = (items, size) =>
-          Array.from({ length: Math.ceil(items.length / size) }, (_, index) =>
-            items.slice(index * size, index * size + size),
-          );
-        for (const [index, group] of chunk(hosts, 19).entries())
-          blocks.push(
-            form(
-              `client-${client.id}-hosts-${index}`,
-              [
-                field("clientId", label("Client", "客户端"), client.id, "select", [
-                  { value: client.id, label: client.name },
-                ]),
-                ...group.map((item) =>
-                  field(
-                    `host:${item.id}`,
-                    hostLabel(item),
-                    client.scope.hostIds.includes(item.id) ? item.id : "",
-                    "select",
-                    [
-                      { value: "", label: label("Denied", "禁止") },
-                      { value: item.id, label: label("Allowed", "允许") },
-                    ],
-                  ),
-                ),
-              ],
-              [action("client.update", label("Save host access", "保存主机访问"))],
-            ),
-          );
-        for (const [index, group] of chunk(sessions, 19).entries())
-          blocks.push(
-            form(
-              `client-${client.id}-sessions-${index}`,
-              [
-                field("clientId", label("Client", "客户端"), client.id, "select", [
-                  { value: client.id, label: client.name },
-                ]),
-                ...group.map((item) =>
-                  field(
-                    `session:${item.id}`,
-                    sessionLabel(item),
-                    client.scope.sessionIds.includes(item.id) ? item.id : "",
-                    "select",
-                    [
-                      { value: "", label: label("Denied", "禁止") },
-                      { value: item.id, label: label("Allowed", "允许") },
-                    ],
-                  ),
-                ),
-              ],
-              [action("client.update", label("Save session access", "保存会话访问"))],
-            ),
-          );
-      }
     }
     blocks.push(
       { type: "heading", text: label("Independent reviewer", "独立审核器") },
@@ -981,14 +1047,14 @@ export function createController(host) {
             "password",
           ),
         ],
-        [action("reviewer.save", label("Save reviewer", "保存审核器"))],
+        [action("reviewer.save", label("Save reviewer", "保存审核器"), true)],
       ),
       { type: "heading", text: label("Reset", "重置") },
       form("reset", [], [
-        action("reset", label("Stop MCP and revoke every client", "停止 MCP 并撤销所有客户端")),
+        action("reset", label("Stop MCP and revoke every client", "停止 MCP 并撤销所有客户端"), true),
       ]),
     );
-    return { title: "Tunnelde MCP", blocks };
+    return { title: "Tunnelde MCP", refreshIntervalMs: 15_000, blocks };
   }
   return Object.freeze({ initialize, run, render, stop });
 }
